@@ -47,7 +47,7 @@ namespace WindowHider
         Native.WinEventProc hookProc;
         Timer timer;
         int sweeping, ticks;
-        volatile bool active, newHidden, coverAll, stopped;
+        volatile bool active, newHidden, coverAll, stopped, changed;
         string exposed = "", sessionText;
 
         /// <summary>Raised when a window that should be hidden can be seen; the text is its title, empty once solved.</summary>
@@ -65,6 +65,9 @@ namespace WindowHider
         static readonly Dictionary<string, string> ShellParts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) {
             { "ShellExperienceHost.exe", Notify }, { "TextInputHost.exe", Ime }, { "ChsIME.exe", Ime }, { "ChtIME.exe", Ime },
             { "SearchHost.exe", Taskbar }, { "StartMenuExperienceHost.exe", Taskbar }, { "ShellHost.exe", Taskbar }, { "LockApp.exe", "" } };
+
+        // Blank helper windows of the Windows shell. They show nothing, and some builds draw them by mistake, so they are left alone.
+        static readonly HashSet<string> Background = new HashSet<string> { "CrossDeviceResumeWindowClass", "ShellHost_BroadcastMessageListener", "WorkerW" };
 
         public Engine(string settingsFile)
         {
@@ -111,7 +114,7 @@ namespace WindowHider
             if (stopped) return false;
             string cls = Native.ClassOf(h);
             if (cls == "IME" || cls == "MSCTFIME UI" || cls == "PseudoConsoleWindow") return false;     // never drawn
-            if (cls == "CrossDeviceResumeWindowClass") return false;    // blank Windows window that some builds draw by mistake; leave it alone
+            if (Background.Contains(cls)) return false;
             string path = KeyOf(h, cls);
             if (path == null || Same(path, Self) || Guard.IsProtected(path)) return false;
             string part;
@@ -154,11 +157,11 @@ namespace WindowHider
         HideResult ApplyNow(IntPtr h)
         {
             if (!Wanted(h)) return HideResult.Gone;
-            ours[h] = true;
+            if (ours.TryAdd(h, true)) changed = true;
             var r = Affinity.Set(h, true);
-            bool x; HideResult old;
+            HideResult old;
             if (r != HideResult.Gone && !Wanted(h)) { ours[h] = true; ReleaseOne(h); return HideResult.Gone; }     // the user changed their mind meanwhile
-            if (r == HideResult.Gone) { ours.TryRemove(h, out x); return r; }
+            if (r == HideResult.Gone) { Forget(h); return r; }
             string key = KeyOf(h, Native.ClassOf(h));
             if (key != null && Native.IsWindowVisible(h))
             {
@@ -180,13 +183,14 @@ namespace WindowHider
         {
             lock (Affinity.Turn(h))
             {
-                bool x;
                 if (Wanted(h)) return;
                 var r = Affinity.Set(h, false);
                 // Until it is certain, the window stays on the list and the next check tries again.
-                if (r == HideResult.Ok || r == HideResult.Gone) ours.TryRemove(h, out x);
+                if (r == HideResult.Ok || r == HideResult.Gone) Forget(h);
             }
         }
+
+        void Forget(IntPtr h) { bool x; if (ours.TryRemove(h, out x)) changed = true; }
 
         void Sweep()
         {
@@ -197,13 +201,14 @@ namespace WindowHider
                 {
                     paths.Clear();
                     bool x;
-                    foreach (var h in pins.Keys) if (!Native.IsWindow(h)) pins.TryRemove(h, out x);
-                    foreach (var h in ours.Keys) if (!Native.IsWindow(h)) ours.TryRemove(h, out x);
+                    foreach (var h in pins.Keys) if (!Native.IsWindow(h) && pins.TryRemove(h, out x)) changed = true;
+                    foreach (var h in ours.Keys) if (!Native.IsWindow(h)) Forget(h);
                     Update();
                     Release(ours.Keys.Where(h => !Wanted(h)));
                 }
                 if (active) Enforce(); else Report("");
-                SaveSession();
+                if (changed) SaveSession();
+                if (ticks % 50 == 0) GC.Collect();      // the heap is tiny, but left alone it would grow to the size of the processor cache first
             }
             catch (Exception) { }       // a window can vanish at any step; the next pass starts afresh
             finally { Interlocked.Exchange(ref sweeping, 0); }
@@ -277,7 +282,7 @@ namespace WindowHider
             {
                 string cls = Native.ClassOf(h);
                 if (!Same(KeyOf(h, cls), path) || (IsExplorer(path) && TaskbarClasses.Contains(cls))) continue;
-                pins.TryRemove(h, out x);
+                if (pins.TryRemove(h, out x)) changed = true;
                 if (Native.AffinityOf(h) != 0 || ours.ContainsKey(h)) mine.Add(h);
             }
             Update();
@@ -287,7 +292,7 @@ namespace WindowHider
         public HideResult HideWindow(IntPtr h)
         {
             if (Guard.IsProtected(KeyOf(h, Native.ClassOf(h)))) return HideResult.Blocked;
-            pins[h] = true;
+            pins[h] = true; changed = true;
             Update();
             var r = Apply(h);
             ApplyAll();
@@ -302,7 +307,7 @@ namespace WindowHider
             if (whole)      // the rest of the program stays hidden, one window at a time
                 foreach (var a in Apps()) if (Same(a.Path, path))
                     foreach (var w in a.Windows) if (w.Handle != h) pins[w.Handle] = true;
-            pins.TryRemove(h, out x);
+            pins.TryRemove(h, out x); changed = true;
             Update();
             Release(ours.Keys.Concat(new[] { h }));
         }
@@ -429,7 +434,7 @@ namespace WindowHider
             return seen.ToList();
         }
 
-        // ---------- settings: one "key=value" per line, beside the program ----------
+        // ---------- settings: one "key=value" per line ----------
 
         void Load()
         {
@@ -478,10 +483,11 @@ namespace WindowHider
             lock (sessionGate)
             {
                 if (stopped) return;
+                changed = false;
                 var l = pins.Keys.Select(h => "pin=" + h.ToInt64() + "," + Native.PidOf(h)).Concat(ours.Keys.Select(h => "our=" + h.ToInt64() + "," + Native.PidOf(h))).OrderBy(s => s).ToList();
                 if (coverAll) l.Add("cover=all");
                 string t = string.Join("\r\n", l.ToArray());
-                if (t != sessionText && Write(sessionFile, t)) sessionText = t;
+                if (t != sessionText) { if (Write(sessionFile, t)) sessionText = t; else changed = true; }
             }
         }
 

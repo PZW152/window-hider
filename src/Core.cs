@@ -17,6 +17,10 @@ namespace WindowHider
         public delegate bool EnumProc(IntPtr h, IntPtr l);
         public delegate void WinEventProc(IntPtr hook, uint ev, IntPtr hwnd, int idObject, int idChild, uint thread, uint time);
 
+        [DllImport("kernel32.dll")] static extern bool SetProcessWorkingSetSize(IntPtr p, IntPtr min, IntPtr max);
+        /// <summary>Gives back the memory this process is not using right now, so that games have it.</summary>
+        public static void Trim() { GC.Collect(); GC.WaitForPendingFinalizers(); SetProcessWorkingSetSize(new IntPtr(-1), new IntPtr(-1), new IntPtr(-1)); }
+
         [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc p, IntPtr l);
         [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr h, EnumProc p, IntPtr l);
         [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);

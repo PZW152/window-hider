@@ -3,12 +3,11 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.InteropServices;
 using System.Security.Principal;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -50,40 +49,95 @@ namespace WindowHider
         }
     }
 
+    /// <summary>What the keeper reports: everything the window shows comes from here.</summary>
+    internal sealed class Snapshot
+    {
+        public bool Cover, NewHidden, GameCapture, Notify, Ime, Taskbar;
+        public string Exposed = "", KeyCover = "", KeyWindow = "";
+        public LiveState Live;
+        public readonly List<AppEntry> Apps = new List<AppEntry>();
+
+        public Snapshot(string text)
+        {
+            foreach (var row in text.Split(Wire.Record))
+            {
+                var f = row.Split(Wire.Field); int i = 1;
+                Func<bool> yes = () => f[i++] == "1";
+                if (f[0] == "all")
+                {
+                    Cover = yes(); NewHidden = yes(); Exposed = f[i++]; Live = (LiveState)int.Parse(f[i++]); GameCapture = yes();
+                    KeyCover = f[i++]; KeyWindow = f[i++]; Notify = yes(); Ime = yes(); Taskbar = yes();
+                }
+                else if (f[0] == "app") Apps.Add(new AppEntry { Path = f[i++], Pid = uint.Parse(f[i++]), Rule = yes(), Protected = yes(), Problem = (HideResult)int.Parse(f[i++]) });
+                else if (f[0] == "win") Apps[Apps.Count - 1].Windows.Add(new WinInfo { Handle = new IntPtr(long.Parse(f[i++])), Hidden = yes(), Wanted = yes(), Ours = yes(), Title = f[i++] });
+            }
+        }
+    }
+
+    /// <summary>The window's end of the line to the keeper. When the keeper ends, so does the window.</summary>
+    internal sealed class Link
+    {
+        readonly StreamWriter output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
+        readonly ConcurrentDictionary<string, TaskCompletionSource<string>> open = new ConcurrentDictionary<string, TaskCompletionSource<string>>();
+        int last;
+        public event Action<string> Told;
+
+        public Link()
+        {
+            var t = new Thread(() =>
+            {
+                string line; TaskCompletionSource<string> w;
+                using (var r = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8))
+                    while ((line = r.ReadLine()) != null)
+                    {
+                        int i = line.IndexOf(Wire.Record);
+                        if (i < 0) continue;
+                        string id = line.Substring(0, i).TrimStart('\uFEFF'), text = line.Substring(i + 1);
+                        if (id == "0") { var e = Told; if (e != null) e(text); }
+                        else if (open.TryRemove(id, out w)) w.TrySetResult(text);
+                    }
+                Environment.Exit(0);
+            });
+            t.IsBackground = true; t.Start();
+        }
+
+        public Task<string> Ask(string what, string arg = "", bool on = false)
+        {
+            string id = Interlocked.Increment(ref last).ToString();
+            var w = open[id] = new TaskCompletionSource<string>();
+            try { lock (output) output.WriteLine(id + Wire.Field + what + Wire.Field + Wire.Clean(arg) + Wire.Field + (on ? "1" : "0")); }
+            catch (IOException) { Environment.Exit(0); }
+            return w.Task;
+        }
+    }
+
     internal sealed class Ui
     {
-        readonly Engine engine;
+        readonly Link link;
+        Snapshot now;
         readonly Window win;
         readonly ObservableCollection<Entry> left = new ObservableCollection<Entry>(), right = new ObservableCollection<Entry>();
-        readonly ConcurrentDictionary<string, KeyValuePair<string, ImageSource>> looks = new ConcurrentDictionary<string, KeyValuePair<string, ImageSource>>(StringComparer.OrdinalIgnoreCase);
-        readonly System.Windows.Forms.NotifyIcon tray;
-        readonly System.Drawing.Icon calm, alarmed;
+        readonly ConcurrentDictionary<string, ImageSource> pictures = new ConcurrentDictionary<string, ImageSource>(StringComparer.OrdinalIgnoreCase);
         readonly DispatcherTimer timer, disarm;
-        readonly LiveWatch live;
         readonly ScreenView screen;
         readonly BitmapSource icon;
-        readonly Osd osd = new Osd();
-        readonly string keyWindow, keyCover;
         readonly IntPtr handle;
         int refreshing, capturing;
-        bool quitting, toldTray, settling;
-        string armed, exposed = "";
-        IntPtr armedWindow;
+        bool quitting, settling;
+        string armed;
 
         T Find<T>(string n) where T : class { return (T)win.FindName(n); }
 
-        public Ui(Engine e)
+        public Ui(Link l0, Task<string> first)
         {
-            engine = e;
+            link = l0;
             using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("Ui.xaml")) win = (Window)XamlReader.Load(s);
             win.Height = Math.Min(win.Height, SystemParameters.WorkArea.Height - 24);
             var preview = Find<Border>("Preview");
             preview.Height = Math.Round(preview.Width * SystemParameters.PrimaryScreenHeight / SystemParameters.PrimaryScreenWidth);
             screen = new ScreenView(800, SystemParameters.PrimaryScreenHeight / SystemParameters.PrimaryScreenWidth);
             preview.Background = new ImageBrush(screen.Image) { Stretch = Stretch.Uniform };
-            calm = System.Drawing.Icon.ExtractAssociatedIcon(Program.ExePath);
-            alarmed = WithDot(calm);
-            icon = Imaging.CreateBitmapSourceFromHIcon(calm.Handle, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+            using (var calm = System.Drawing.Icon.ExtractAssociatedIcon(Program.ExePath)) icon = Imaging.CreateBitmapSourceFromHIcon(calm.Handle, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
             icon.Freeze();
             win.Icon = icon;
 
@@ -96,94 +150,64 @@ namespace WindowHider
             Native.DwmSetWindowAttribute(handle, 20, ref on, 4);
             Native.DwmSetWindowAttribute(handle, 35, ref bar, 4);
             Native.DwmSetWindowAttribute(handle, 36, ref text, 4);
-            HwndSource.FromHwnd(handle).AddHook(Hook);
-            Program.ChangeWindowMessageFilterEx(handle, Program.ShowMessage, 1, IntPtr.Zero);
 
-            keyWindow = Key(1, 0x48, "H"); keyCover = Key(2, 0x42, "B");
-            Find<TextBlock>("Keys").Text = (keyCover == null ? "遮住全部的快捷键被其他程序占用" : keyCover + "  遮住全部") + "\n"
-                + (keyWindow == null ? "藏窗口的快捷键被其他程序占用" : keyWindow + "  藏起眼前的窗口");
+            now = new Snapshot(first.Result);
+            Find<TextBlock>("Keys").Text = (now.KeyCover == "" ? "遮住全部的快捷键被其他程序占用" : now.KeyCover + "  遮住全部") + "\n"
+                + (now.KeyWindow == "" ? "藏窗口的快捷键被其他程序占用" : now.KeyWindow + "  藏起眼前的窗口");
 
             var l = Find<ItemsControl>("Left"); l.ItemsSource = left; l.AddHandler(ButtonBase.ClickEvent, new RoutedEventHandler(OnRow));
             var r = Find<ItemsControl>("Right"); r.ItemsSource = right; r.AddHandler(ButtonBase.ClickEvent, new RoutedEventHandler(OnRow));
             Find<Button>("CoverButton").Click += (s, a) => ToggleCover();
-            Find<Button>("QuitButton").Click += (s, a) => { if (Confirm("quit")) Quit(); };
-            Find<Button>("AdminButton").Click += (s, a) => { engine.SaveSession(); if (Program.Elevate()) { tray.Visible = false; Environment.Exit(0); } };
+            Find<Button>("QuitButton").Click += (s, a) => { if (Confirm("quit")) { quitting = true; win.Hide(); link.Ask("quit"); } };
+            Find<Button>("AdminButton").Click += (s, a) => link.Ask("admin");
             var start = Find<CheckBox>("AutoStart");
             start.IsChecked = Autostart.Get();
             OnTick(start, Autostart.Set);
             var fresh = Find<CheckBox>("NewHidden");
-            fresh.IsChecked = engine.NewHidden;
+            fresh.IsChecked = now.NewHidden;
             OnTick(fresh, want =>
             {
                 if (!want && !Confirm("new")) { Put(fresh, true); return; }
-                Work(() => engine.SetNewHidden(want));
+                Do("new", "", want);
             });
 
             win.Closing += (s, a) =>
             {
                 if (quitting) return;
-                a.Cancel = true; win.Hide();
-                if (!toldTray) { toldTray = true; Say("保护还在继续。要打开，点右下角的图标"); }
+                a.Cancel = true; quitting = true; win.Hide();
+                link.Ask("closed").ContinueWith(t => Environment.Exit(0));      // the keeper carries on alone
             };
-            win.IsVisibleChanged += (s, a) => { Pace(); if (!win.IsVisible) Rest(); };
             win.Activated += (s, a) => Pace(); win.Deactivated += (s, a) => Pace();
             // Without a taskbar button, minimizing means the same as closing: carry on from the tray.
-            win.StateChanged += (s, a) => { if (win.WindowState == WindowState.Minimized) { win.WindowState = WindowState.Normal; win.Close(); } else Pace(); };
+            win.StateChanged += (s, a) => { if (win.WindowState == WindowState.Minimized) win.Close(); };
             timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
             timer.Tick += (s, a) => { Refresh(); Capture(); };
             disarm = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
             disarm.Tick += (s, a) => Arm(null);
 
-            engine.Exposed += title => OnUi(() => Alarm(title));
-            engine.SaveFailed += () => Say("设置没有存下来，请确认磁盘空间", true);
-            live = new LiveWatch(engine);
-            live.Started += seen => Say(live.GameCapture ? "开播了，但 OBS 用了“游戏采集”，它会绕过保护" : seen.Count == 0 ? "开播了。观众看不到任何程序" : "开播了。观众看得到：" + Names(seen), live.GameCapture, 7);
-            live.Opened += a => Say("观众看得到刚打开的“" + Look(a).Key + "”" + (keyWindow == null ? "" : "。不想被看到就按 " + keyWindow), false, 5);
-            live.Changed += () => OnUi(Refresh);
-
-            var menu = new System.Windows.Forms.ContextMenuStrip();
-            menu.HandleCreated += (s, a) => { if (!Program.Debug) Affinity.Set(menu.Handle, true); };
-            var created = menu.Handle;      // created now, so that the menu is already hidden when it first opens
-            menu.Items.Add("打开", null, (s, a) => Show());
-            menu.Items.Add("全部遮住", null, (s, a) => Cover(true));
-            menu.Items.Add("结束…", null, (s, a) => { Show(); Arm(null); Confirm("quit"); });
-            tray = new System.Windows.Forms.NotifyIcon { Icon = calm, Text = "窗口隐身", ContextMenuStrip = menu, Visible = true };
-            tray.MouseClick += (s, a) => { if (a.Button == System.Windows.Forms.MouseButtons.Left) Show(); };
-        }
-
-        string Key(int id, uint vk, string name)
-        {
-            return Native.RegisterHotKey(handle, id, 0x4003, vk) ? "Ctrl+Alt+" + name : Native.RegisterHotKey(handle, id, 0x4007, vk) ? "Ctrl+Alt+Shift+" + name : null;
+            // Filled before it is shown, so that it opens complete.
+            Put(now, Build(now));
+            if (screen.Grab()) screen.Show();
+            link.Told += what => OnUi(() => { if (what == "refresh") { Refresh(); Capture(); } else { Show(); if (what == "quit") AskQuit(); } });
         }
 
         void OnUi(Action a) { win.Dispatcher.BeginInvoke(a); }
-        void Work(Action a) { Task.Run(a).ContinueWith(t => { if (t.IsFaulted) { var ignored = t.Exception; } OnUi(() => { Refresh(); Capture(); }); }); }
+        void Do(string what, string arg = "", bool on = false) { link.Ask(what, arg, on).ContinueWith(t => OnUi(() => { Refresh(); Capture(); })); }
+        void Say(string text) { link.Ask("say", text); }
         void OnTick(CheckBox c, Action<bool> f) { c.Checked += (s, a) => { if (!settling) f(true); }; c.Unchecked += (s, a) => { if (!settling) f(false); }; }
         void Put(CheckBox c, bool v) { settling = true; c.IsChecked = v; settling = false; }
 
         public void Show()
         {
             win.Show();
-            if (win.WindowState == WindowState.Minimized) win.WindowState = WindowState.Normal;
             win.Activate();
-            Refresh(); Capture();
+            Pace(); Refresh(); Capture();
         }
 
-        // Nothing is listed or captured while the window is closed, so games lose no frames.
+        public void AskQuit() { Arm(null); Confirm("quit"); }
+
         // Behind another window it only ticks over.
-        void Pace() { timer.Interval = TimeSpan.FromMilliseconds(win.IsActive ? 600 : 1500); if (win.IsVisible && win.WindowState != WindowState.Minimized) timer.Start(); else timer.Stop(); }
-
-        [DllImport("kernel32.dll")] static extern bool SetProcessWorkingSetSize(IntPtr p, IntPtr min, IntPtr max);
-        /// <summary>Gives the memory of the closed window back, so that games have it.</summary>
-        static void Rest() { GC.Collect(); GC.WaitForPendingFinalizers(); SetProcessWorkingSetSize(new IntPtr(-1), new IntPtr(-1), new IntPtr(-1)); }
-
-        void Quit()
-        {
-            quitting = true; tray.Visible = false; win.Hide();
-            engine.Stop();
-            Native.UnregisterHotKey(handle, 1); Native.UnregisterHotKey(handle, 2);
-            Application.Current.Shutdown();
-        }
+        void Pace() { timer.Interval = TimeSpan.FromMilliseconds(win.IsActive ? 600 : 1500); timer.Start(); }
 
         // ---------- hiding takes one step, showing always takes two ----------
 
@@ -211,149 +235,41 @@ namespace WindowHider
             if (e == null || !e.Enabled) return;
             if (!e.Lit)
             {
-                if (engine.CoverAll) { Say("先解除“全部遮住”"); return; }
+                if (now.Cover) { Say("先解除“全部遮住”"); return; }
                 if (!Confirm(e.Key)) return;
             }
-            if (e.Lit && e.Bad && !engine.CoverAll) { Work(() => engine.ShowApp(e.Path)); return; }
-            Work(() =>
-            {
-                var r = HideResult.Ok;
-                if (e.System != null) engine.SetSystem(e.System, e.Lit);
-                else if (e.IsSub) { if (e.Lit) r = engine.HideWindow(e.Window); else engine.ShowWindow(e.Window); }
-                else { if (e.Lit) r = engine.HideApp(e.Path); else engine.ShowApp(e.Path); }
-                if (r != HideResult.Ok && r != HideResult.Gone) Say(Explain(r), true);
-            });
+            bool hide = e.Lit && (!e.Bad || now.Cover);
+            if (e.System != null) Do("system", e.System, hide);
+            else if (e.IsSub) Do(hide ? "hide-window" : "show-window", e.Window.ToInt64().ToString());
+            else Do(hide ? "hide-app" : "show-app", e.Path);
         }
 
-        void ToggleCover() { if (!engine.CoverAll) Cover(true); else if (Confirm("cover")) Cover(false); }
+        void ToggleCover() { if (!now.Cover) Cover(true); else if (Confirm("cover")) Cover(false); }
 
         void Cover(bool on)
         {
             Arm(null);
-            Task.Run(() => engine.SetCoverAll(on)).ContinueWith(t =>
-            {
-                Say(on ? "已经全部遮住" + (keyCover == null ? "" : "。按两次 " + keyCover + " 解除") : "已解除，原本藏着的仍然藏着");
-                OnUi(() => { PaintCover(); Refresh(); Capture(); });
-            });
+            Do("cover", "", on);
         }
 
         void PaintCover()
         {
             var c = Find<Button>("CoverButton");
-            c.Content = !engine.CoverAll ? "全部遮住" : armed == "cover" ? "再按一次解除" : "解除遮住";
+            c.Content = !now.Cover ? "全部遮住" : armed == "cover" ? "再按一次解除" : "解除遮住";
             c.Tag = armed == "cover" ? "armed" : null;
-        }
-
-        IntPtr Hook(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled)
-        {
-            if ((uint)msg == Program.ShowMessage) { Show(); handled = true; }
-            else if (msg == 0x0312) { handled = true; if (w.ToInt32() == 2) CoverKey(); else WindowKey(w.ToInt32() == 101 && Program.Debug ? l : Native.GetForegroundWindow()); }   // 101: tests name the window
-            return IntPtr.Zero;
-        }
-
-        void CoverKey()
-        {
-            if (!engine.CoverAll) { Cover(true); return; }
-            if (Confirm("cover")) Cover(false); else Say("再按一次，观众就会看到你原本开着的程序");
-        }
-
-        void WindowKey(IntPtr h)
-        {
-            for (int i = 0; i < 16; i++) { IntPtr o = Native.GetWindow(h, 4); if (o == IntPtr.Zero) break; h = o; }
-            if (Native.PidOf(h) == Native.PidOf(handle)) { Say("观众本来就看不到这个工具"); return; }
-            string cls = Native.ClassOf(h), path = engine.KeyOf(h, cls), name = Short(Native.TitleOf(h));
-            if (path == null || (Engine.IsExplorer(path) && cls != "CabinetWClass")) { Say("先点一下要藏的窗口，再按快捷键"); return; }
-            bool hidden = Native.AffinityOf(h) != 0;
-            if (hidden)
-            {
-                if (engine.CoverAll) { Say("现在是全部遮住。先解除，再放出单一窗口"); return; }
-                bool again = armedWindow == h && armed == "key";
-                armedWindow = h;
-                if (!again) { Arm("key"); Say("再按一次，观众就会看到“" + name + "”"); return; }
-                Arm(null);
-            }
-            Work(() =>
-            {
-                var a = engine.Apps().FirstOrDefault(x => string.Equals(x.Path, path, StringComparison.OrdinalIgnoreCase));
-                bool single = a == null || a.Windows.Count <= 1;
-                if (hidden)
-                {
-                    if (single) engine.ShowApp(path); else engine.ShowWindow(h);
-                    Say(Native.AffinityOf(h) == 0 ? "观众看得到“" + name + "”了" : "没有放出去：“" + name + "”仍然藏着");
-                }
-                else
-                {
-                    var r = single ? engine.HideApp(path) : engine.HideWindow(h);
-                    if (r == HideResult.Ok) Say("藏好了：“" + name + "”"); else Say(Explain(r), true);
-                }
-            });
-        }
-
-        static string Explain(HideResult r)
-        {
-            switch (r)
-            {
-                case HideResult.Blocked: return "游戏不能藏：碰它可能被反作弊封号";
-                case HideResult.Waiting: return "这个程序卡住了，观众还看得到。它一恢复就会藏起来";
-                case HideResult.NeedAdmin: return "藏不起来，观众看得到：它用管理员身份运行";
-                default: return "藏不起来，观众看得到";
-            }
-        }
-
-        // ---------- messages and alarms ----------
-
-        public void Say(string text, bool bad = false, double seconds = 2.6) { OnUi(() => osd.Say(text, bad, seconds)); }
-
-        void Alarm(string title)
-        {
-            exposed = title;
-            tray.Icon = title == "" ? calm : alarmed;
-            tray.Text = title == "" ? "窗口隐身" : "窗口隐身：有窗口露出来了";
-            osd.Hold(title == "" ? null : "观众看得到“" + Short(title) + "”，它藏不起来。请先关掉它");
-            Refresh();
-        }
-
-        static string Short(string s) { return s.Length > 22 ? s.Substring(0, 22) + "…" : s; }
-        string Names(List<AppEntry> l) { return string.Join("、", l.Take(4).Select(a => Look(a).Key).ToArray()) + (l.Count > 4 ? " 等 " + l.Count + " 个" : ""); }
-
-        static System.Drawing.Icon WithDot(System.Drawing.Icon i)
-        {
-            using (var b = i.ToBitmap())
-            {
-                using (var g = System.Drawing.Graphics.FromImage(b))
-                {
-                    g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                    float s = b.Width;
-                    g.FillEllipse(System.Drawing.Brushes.White, s * 0.44f, s * 0.44f, s * 0.56f, s * 0.56f);
-                    g.FillEllipse(System.Drawing.Brushes.Red, s * 0.5f, s * 0.5f, s * 0.46f, s * 0.46f);
-                }
-                return System.Drawing.Icon.FromHandle(b.GetHicon());
-            }
         }
 
         // ---------- the two sides ----------
 
-        KeyValuePair<string, ImageSource> Look(AppEntry a)
-        {
-            return looks.GetOrAdd(a.Path, p =>
-            {
-                string name = null;
-                if (Engine.IsExplorer(p)) name = "文件资源管理器";
-                if (name == null) name = Icons.StoreName(p);
-                if (name == null) try { name = (FileVersionInfo.GetVersionInfo(p).FileDescription ?? "").Trim(); } catch (FileNotFoundException) { }
-                return new KeyValuePair<string, ImageSource>(string.IsNullOrEmpty(name) ? Path.GetFileNameWithoutExtension(p) : name, Icons.For(p, a.Pid));
-            });
-        }
-
         sealed class Scene { public List<Entry> Left = new List<Entry>(), Right = new List<Entry>(); public int Hidden; public bool NeedAdmin; }
 
-        Scene Build()
+        Scene Build(Snapshot n)
         {
             var s = new Scene(); var asleep = new List<Entry>();
-            bool cover = engine.CoverAll;
-            foreach (var a in engine.Apps().OrderBy(x => Look(x).Key, StringComparer.CurrentCultureIgnoreCase))
+            bool cover = n.Cover;
+            foreach (var a in n.Apps.OrderBy(x => Names.Of(x.Path), StringComparer.CurrentCultureIgnoreCase))
             {
-                var look = Look(a);
+                var look = new { Key = Names.Of(a.Path), Value = pictures.GetOrAdd(a.Path, p => Icons.For(p, a.Pid)) };
                 var seen = a.Windows.Where(w => !w.Hidden).ToList(); var hid = a.Windows.Where(w => w.Hidden).ToList();
                 bool many = a.Windows.Count > 1;
                 if (a.Windows.Count == 0) { asleep.Add(new Entry { Key = a.Path, Path = a.Path, Name = look.Key, Icon = look.Value, Note = "没打开，一打开就会藏", IconOpacity = 0.45 }); continue; }
@@ -364,7 +280,7 @@ namespace WindowHider
                     s.Left.Add(new Entry
                     {
                         Key = a.Path, Path = a.Path, Lit = true, Name = look.Key, Icon = look.Value, Enabled = !a.Protected, Bad = bad,
-                        Note = a.Protected ? "不碰游戏和 Steam，以免被封号" : bad ? Explain(a.Problem) : many ? seen.Count + " 个窗口" : seen[0].Title == look.Key ? "1 个窗口" : seen[0].Title
+                        Note = a.Protected ? "不碰游戏和 Steam，以免被封号" : bad ? Wire.Explain(a.Problem) : many ? seen.Count + " 个窗口" : seen[0].Title == look.Key ? "1 个窗口" : seen[0].Title
                     });
                     if (many && !a.Protected) foreach (var w in seen) s.Left.Add(new Entry { Key = a.Path + "|" + w.Handle, Path = a.Path, Window = w.Handle, IsSub = true, Lit = true, Name = w.Title });
                 }
@@ -374,14 +290,14 @@ namespace WindowHider
                     s.Right.Add(new Entry
                     {
                         Key = a.Path, Path = a.Path, Name = look.Key, Icon = look.Value,
-                        Note = a.Rule ? "以后打开也会藏" : cover ? "遮住中" : hid.All(w => !w.Ours) ? "它自己藏的" : seen.Count > 0 ? "只藏了 " + hid.Count + " 个窗口" : engine.NewHidden ? "新打开的，先藏着" : "这次藏着"
+                        Note = a.Rule ? "以后打开也会藏" : cover ? "遮住中" : hid.All(w => !w.Ours) ? "它自己藏的" : seen.Count > 0 ? "只藏了 " + hid.Count + " 个窗口"   : n.NewHidden ? "新打开的，先藏着" : "这次藏着"
                     });
                     if (many) foreach (var w in hid) s.Right.Add(new Entry { Key = a.Path + "|" + w.Handle, Path = a.Path, Window = w.Handle, IsSub = true, Name = w.Title });
                 }
             }
-            AddSystem(s, cover, Engine.Notify, "通知横幅", "\uEA8F", "消息弹出时的内容");
-            AddSystem(s, cover, Engine.Ime, "输入法候选词", "\uE765", "你正在打的字");
-            AddSystem(s, cover, Engine.Taskbar, "任务栏和开始菜单", "\uE90E", "打开了哪些程序、最近的文件");
+            AddSystem(s, cover || n.Notify, Engine.Notify, "通知横幅", "\uEA8F", "消息弹出时的内容");
+            AddSystem(s, cover || n.Ime, Engine.Ime, "输入法候选词", "\uE765", "你正在打的字");
+            AddSystem(s, cover || n.Taskbar, Engine.Taskbar, "任务栏和开始菜单", "\uE90E", "打开了哪些程序、最近的文件");
             // This tool is listed as well, by what Windows reports, so that nobody has to take it on trust.
             bool self = Native.AffinityOf(handle) == Native.WDA_EXCLUDEFROMCAPTURE || (!Program.Debug && Affinity.Set(handle, true) == HideResult.Ok);
             (self || Program.Debug ? s.Right : s.Left).Add(new Entry { Key = "self", Lit = !self && !Program.Debug, Name = "窗口隐身", Icon = icon, Enabled = false, Bad = !self && !Program.Debug, Note = self || Program.Debug ? "就是这个工具，永远藏着" : "藏不起来，观众看得到" });
@@ -390,22 +306,28 @@ namespace WindowHider
             return s;
         }
 
-        void AddSystem(Scene s, bool cover, string id, string name, string glyph, string note)
+        static void AddSystem(Scene s, bool hidden, string id, string name, string glyph, string note)
         {
-            bool hidden = cover || engine.SystemHidden(id);
             (hidden ? s.Right : s.Left).Add(new Entry { Key = "system:" + id, System = id, Lit = !hidden, Name = name, Glyph = glyph, Note = note });
         }
 
         void Refresh()
         {
             if (!win.IsVisible || Interlocked.Exchange(ref refreshing, 1) == 1) return;
-            Task.Run(() => Build()).ContinueWith(t =>
+            link.Ask("state").ContinueWith(t => { var n = new Snapshot(t.Result); return new KeyValuePair<Snapshot, Scene>(n, Build(n)); }).ContinueWith(t =>
             {
                 refreshing = 0;
                 if (t.IsFaulted) { var ignored = t.Exception; return; }
-                Sync(left, t.Result.Left); Sync(right, t.Result.Right);
-                Paint(t.Result);
+                Put(t.Result.Key, t.Result.Value);
             }, CancellationToken.None, TaskContinuationOptions.None, new DispatcherScheduler(win.Dispatcher));
+        }
+
+        void Put(Snapshot n, Scene s)
+        {
+            now = n;
+            Sync(left, s.Left); Sync(right, s.Right);
+            var fresh = Find<CheckBox>("NewHidden"); if (armed != "new" && fresh.IsChecked != n.NewHidden) Put(fresh, n.NewHidden);
+            Paint(s);
         }
 
         static void Sync(ObservableCollection<Entry> have, List<Entry> want)
@@ -423,14 +345,14 @@ namespace WindowHider
         void Paint(Scene s)
         {
             var head = Find<TextBlock>("Headline"); var detail = Find<TextBlock>("Detail");
-            bool bad = exposed != "" || s.Left.Any(e => e.Bad);
-            head.Text = bad ? "有窗口露出来了" : engine.CoverAll ? "全部遮住了" : s.Hidden > 0 ? "藏好了 " + s.Hidden + " 个程序" : "还没有藏任何程序";
+            bool bad = now.Exposed != "" || s.Left.Any(e => e.Bad);
+            head.Text = bad ? "有窗口露出来了" : now.Cover ? "全部遮住了" : s.Hidden > 0 ? "藏好了 " + s.Hidden + " 个程序" : "还没有藏任何程序";
             head.Foreground = (Brush)win.FindResource(bad ? "Alarm" : "Text");
             detail.Text = bad ? "下面红字的程序藏不起来，观众看得到。先关掉它最保险。"
-                : engine.CoverAll ? "除了游戏，观众看不到任何程序。"
-                : live.State != LiveState.Closed && live.GameCapture ? "OBS 里有“游戏采集”来源，它会绕过保护。请改用“显示器采集”。"
-                : live.State == LiveState.Live ? "OBS 正在直播，保护运作中。"
-                : live.State == LiveState.Idle ? "OBS 已打开，还没开播。" : "截图、录屏、直播和屏幕共享都看不到藏起来的窗口。";
+                : now.Cover ? "除了游戏，观众看不到任何程序。"
+                : now.Live != LiveState.Closed && now.GameCapture ? "OBS 里有“游戏采集”来源，它会绕过保护。请改用“显示器采集”。"
+                : now.Live == LiveState.Live ? "OBS 正在直播，保护运作中。"
+                : now.Live == LiveState.Idle ? "OBS 已打开，还没开播。" : "截图、录屏、直播和屏幕共享都看不到藏起来的窗口。";
             detail.Text += "\n左图是观众现在看到的画面。";
             Find<Button>("AdminButton").Visibility = s.NeedAdmin && !IsAdmin() ? Visibility.Visible : Visibility.Collapsed;
             Find<TextBlock>("EmptyLeft").Visibility = left.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -458,135 +380,6 @@ namespace WindowHider
             protected override void QueueTask(Task t) { d.BeginInvoke(new Action(() => TryExecuteTask(t))); }
             protected override bool TryExecuteTaskInline(Task t, bool queued) { return d.CheckAccess() && TryExecuteTask(t); }
             protected override IEnumerable<Task> GetScheduledTasks() { return null; }
-        }
-    }
-
-    internal enum LiveState { Closed, Idle, Live }
-
-    /// <summary>Knows whether OBS is streaming by reading the log OBS writes. It never touches OBS itself.</summary>
-    internal sealed class LiveWatch
-    {
-        readonly Engine engine; readonly Timer timer;
-        string log; long at; bool on; int busy;
-        HashSet<string> known;
-        public LiveState State { get; private set; }
-        public bool GameCapture { get; private set; }   // the one OBS source that does not respect hidden windows
-        string scenes; DateTime scenesAt;
-        public event Action Changed;
-        public event Action<List<AppEntry>> Started;    // programs the audience can see at that moment
-        public event Action<AppEntry> Opened;           // a program that became visible while live
-
-        public LiveWatch(Engine e) { engine = e; timer = new Timer(_ => Tick(), null, 500, 1500); }
-
-        void Tick()
-        {
-            if (Interlocked.Exchange(ref busy, 1) == 1) return;
-            try
-            {
-                var now = Read();
-                if (now != LiveState.Closed) CheckSources();
-                if (now != State)
-                {
-                    State = now;
-                    if (Changed != null) Changed();
-                    known = null;
-                }
-                if (State != LiveState.Live) return;
-                var seen = engine.Apps().Where(a => a.Windows.Any(w => !w.Hidden)).ToList();
-                if (known == null) { known = new HashSet<string>(seen.Select(a => a.Path)); Started(seen); return; }
-                foreach (var a in seen) if (known.Add(a.Path) && !a.Protected && !a.Windows.Any(w => w.Wanted)) Opened(a);
-                known.IntersectWith(seen.Select(a => a.Path));
-            }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-            finally { Interlocked.Exchange(ref busy, 0); }
-        }
-
-        void CheckSources()
-        {
-            string root = Path.GetDirectoryName(Program.ObsLogs), name = null;
-            foreach (var ini in new[] { "user.ini", "global.ini" })
-            {
-                string p = Path.Combine(root, ini);
-                if (name == null && File.Exists(p)) name = File.ReadAllLines(p).Where(x => x.StartsWith("SceneCollectionFile=")).Select(x => x.Substring(20).Trim()).FirstOrDefault();
-            }
-            if (string.IsNullOrEmpty(name)) return;
-            string f = Path.Combine(root, "basic", "scenes", name.EndsWith(".json") ? name : name + ".json");
-            if (!File.Exists(f)) return;
-            var at = File.GetLastWriteTimeUtc(f);
-            if (f == scenes && at == scenesAt) return;
-            GameCapture = System.Text.RegularExpressions.Regex.IsMatch(File.ReadAllText(f), "\"id\"\\s*:\\s*\"game_capture\"");
-            scenes = f; scenesAt = at;
-        }
-
-        LiveState Read()
-        {
-            var ps = Process.GetProcessesByName("obs64"); bool open = ps.Length > 0; foreach (var p in ps) p.Dispose();
-            if (!open && !Program.Debug) { log = null; return LiveState.Closed; }
-            var dir = new DirectoryInfo(Program.ObsLogs);
-            var f = dir.Exists ? dir.GetFiles("*.txt").OrderByDescending(x => x.Name).FirstOrDefault() : null;
-            if (f == null) return LiveState.Idle;
-            if (f.FullName != log) { log = f.FullName; at = 0; on = false; }
-            using (var s = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-            {
-                if (s.Length < at) { at = 0; on = false; }
-                s.Seek(at, SeekOrigin.Begin);
-                var b = new byte[s.Length - at]; int n = 0, got;
-                while (n < b.Length && (got = s.Read(b, n, b.Length - n)) > 0) n += got;
-                int end = Array.LastIndexOf(b, (byte)'\n', Math.Max(0, n - 1), n);      // whole lines only
-                if (end >= 0)
-                {
-                    foreach (var line in System.Text.Encoding.UTF8.GetString(b, 0, end).Split('\n'))
-                        if (line.Contains("==== Streaming Start")) on = true; else if (line.Contains("==== Streaming Stop")) on = false;
-                    at += end + 1;
-                }
-            }
-            return on ? LiveState.Live : LiveState.Idle;
-        }
-    }
-
-    /// <summary>Short on-screen message that only the user sees. An alarm stays until it is solved.</summary>
-    internal sealed class Osd
-    {
-        readonly Window w; readonly TextBlock text; readonly Border box; readonly DispatcherTimer t;
-        string held;
-        [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] static extern IntPtr SetWindowLongPtr(IntPtr h, int i, IntPtr v);
-
-        public Osd()
-        {
-            text = new TextBlock { Foreground = Brushes.White, FontSize = 18, FontWeight = FontWeights.Bold, FontFamily = new FontFamily("Noto Sans SC, Microsoft YaHei UI, Segoe UI"), TextWrapping = TextWrapping.Wrap, MaxWidth = 720 };
-            box = new Border { CornerRadius = new CornerRadius(10), Padding = new Thickness(24, 14, 24, 14), Child = text };
-            w = new Window
-            {
-                WindowStyle = WindowStyle.None, AllowsTransparency = true, Background = Brushes.Transparent, Topmost = true, ShowInTaskbar = false, ShowActivated = false,
-                SizeToContent = SizeToContent.WidthAndHeight, IsHitTestVisible = false, Title = "窗口隐身提示", Content = box
-            };
-            IntPtr h = new WindowInteropHelper(w).EnsureHandle();
-            SetWindowLongPtr(h, -20, new IntPtr(Native.GetWindowLongPtr(h, -20).ToInt64() | 0x08000000 | 0x80 | 0x20));    // no focus, no taskbar, clicks pass through
-            if (!Program.Debug) Affinity.Set(h, true);
-            t = new DispatcherTimer();
-            t.Tick += (s, e) => { t.Stop(); if (held != null) Put(held, true); else w.Hide(); };
-        }
-
-        public void Say(string s, bool bad, double seconds)
-        {
-            Put(s, bad);
-            t.Stop(); t.Interval = TimeSpan.FromSeconds(seconds); t.Start();
-        }
-
-        public void Hold(string s)
-        {
-            held = s;
-            if (s != null) { t.Stop(); Put(s, true); } else if (!t.IsEnabled) w.Hide();
-        }
-
-        void Put(string s, bool bad)
-        {
-            text.Text = s;
-            box.Background = new SolidColorBrush(bad ? Color.FromRgb(0xA8, 0x2A, 0x1C) : Color.FromRgb(0x14, 0x20, 0x1A));
-            w.Show(); w.UpdateLayout();
-            var a = SystemParameters.WorkArea;
-            w.Left = a.Left + (a.Width - w.ActualWidth) / 2; w.Top = a.Bottom - w.ActualHeight - 56;
         }
     }
 }

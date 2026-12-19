@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -62,32 +63,27 @@ namespace WindowHider
         /// <summary>Puts the last copy on the window; window thread only.</summary>
         public void Show() { Image.WritePixels(new Int32Rect(0, 0, w, h), bits, w * h * 4, w * 4); }
     }
-    internal static class Icons
+    /// <summary>The name people know a program by.</summary>
+    internal static class Names
     {
-        [ComImport, Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        interface IShellItemImageFactory { [PreserveSig] int GetImage(SIZE size, int flags, out IntPtr bmp); }
-        [StructLayout(LayoutKind.Sequential)] struct SIZE { public int W, H; }
-        [StructLayout(LayoutKind.Sequential)] struct BITMAP { public int Type, W, H, Stride; public ushort Planes, Bpp; public IntPtr Bits; }
-        [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = true)] static extern int SHCreateItemFromParsingName(string p, IntPtr c, ref Guid id, [MarshalAs(UnmanagedType.Interface)] out IShellItemImageFactory o);
-        [DllImport("gdi32.dll", EntryPoint = "GetObjectW")] static extern int GetObject(IntPtr h, int n, out BITMAP b);
-        [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr o);
+        static readonly ConcurrentDictionary<string, string> known = new ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern int GetApplicationUserModelId(IntPtr h, ref uint n, StringBuilder s);
 
-        public static ImageSource For(string path, uint pid)
+        public static string Of(string path)
         {
-            try
+            return known.GetOrAdd(path, p =>
             {
-                string store = pid == 0 ? null : StoreId(path, pid);
-                return (store == null ? null : Load(@"shell:AppsFolder\" + store)) ?? Load(path);
-            }
-            catch { return null; }
+                string name = Engine.IsExplorer(p) ? "文件资源管理器" : StoreName(p);
+                if (name == null) try { name = (FileVersionInfo.GetVersionInfo(p).FileDescription ?? "").Trim(); } catch (System.IO.FileNotFoundException) { }
+                return string.IsNullOrEmpty(name) ? System.IO.Path.GetFileNameWithoutExtension(p) : name;
+            });
         }
 
         [ComImport, Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         interface IShellItem { void A(); void B(); [PreserveSig] int GetDisplayName(int kind, out IntPtr name); }
         [DllImport("shell32.dll", CharSet = CharSet.Unicode, EntryPoint = "SHCreateItemFromParsingName")] static extern int CreateItem(string p, IntPtr c, ref Guid id, [MarshalAs(UnmanagedType.Interface)] out IShellItem o);
 
-        public static string StoreName(string path)
+        static string StoreName(string path)
         {
             try
             {
@@ -100,7 +96,7 @@ namespace WindowHider
             catch { return null; }
         }
 
-        static string StoreId(string path, uint pid)
+        public static string StoreId(string path, uint pid)
         {
             if (path.IndexOf(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase) < 0 && path.IndexOf(@"\SystemApps\", StringComparison.OrdinalIgnoreCase) < 0 && path.IndexOf(@"\ImmersiveControlPanel\", StringComparison.OrdinalIgnoreCase) < 0) return null;
             foreach (var p in Process.GetProcessesByName(System.IO.Path.GetFileNameWithoutExtension(path)))
@@ -112,6 +108,27 @@ namespace WindowHider
                     finally { Native.CloseHandle(h); }
                 }
             return null;
+        }
+    }
+
+    internal static class Icons
+    {
+        [ComImport, Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IShellItemImageFactory { [PreserveSig] int GetImage(SIZE size, int flags, out IntPtr bmp); }
+        [StructLayout(LayoutKind.Sequential)] struct SIZE { public int W, H; }
+        [StructLayout(LayoutKind.Sequential)] struct BITMAP { public int Type, W, H, Stride; public ushort Planes, Bpp; public IntPtr Bits; }
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = true)] static extern int SHCreateItemFromParsingName(string p, IntPtr c, ref Guid id, [MarshalAs(UnmanagedType.Interface)] out IShellItemImageFactory o);
+        [DllImport("gdi32.dll", EntryPoint = "GetObjectW")] static extern int GetObject(IntPtr h, int n, out BITMAP b);
+        [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr o);
+
+        public static ImageSource For(string path, uint pid)
+        {
+            try
+            {
+                string store = pid == 0 ? null : Names.StoreId(path, pid);
+                return (store == null ? null : Load(@"shell:AppsFolder\" + store)) ?? Load(path);
+            }
+            catch { return null; }
         }
 
         static ImageSource Load(string name)
