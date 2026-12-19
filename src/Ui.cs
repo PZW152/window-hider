@@ -115,10 +115,12 @@ namespace WindowHider
     {
         readonly Link link;
         Snapshot now;
+        string seenState, note;      // the last report, and a message that replaces the description for a moment
+        Scene scene;
         readonly Window win;
         readonly ObservableCollection<Entry> left = new ObservableCollection<Entry>(), right = new ObservableCollection<Entry>();
         readonly ConcurrentDictionary<string, ImageSource> pictures = new ConcurrentDictionary<string, ImageSource>(StringComparer.OrdinalIgnoreCase);
-        readonly DispatcherTimer timer, disarm;
+        readonly DispatcherTimer timer, disarm, noteEnd;
         readonly ScreenView screen;
         readonly BitmapSource icon;
         readonly IntPtr handle;
@@ -135,7 +137,7 @@ namespace WindowHider
             win.Height = Math.Min(win.Height, SystemParameters.WorkArea.Height - 24);
             var preview = Find<Border>("Preview");
             preview.Height = Math.Round(preview.Width * SystemParameters.PrimaryScreenHeight / SystemParameters.PrimaryScreenWidth);
-            screen = new ScreenView(800, SystemParameters.PrimaryScreenHeight / SystemParameters.PrimaryScreenWidth);
+            screen = new ScreenView(preview.Width);
             preview.Background = new ImageBrush(screen.Image) { Stretch = Stretch.Uniform };
             using (var calm = System.Drawing.Icon.ExtractAssociatedIcon(Program.ExePath)) icon = Imaging.CreateBitmapSourceFromHIcon(calm.Handle, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
             icon.Freeze();
@@ -184,6 +186,8 @@ namespace WindowHider
             timer.Tick += (s, a) => { Refresh(); Capture(); };
             disarm = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
             disarm.Tick += (s, a) => Arm(null);
+            noteEnd = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
+            noteEnd.Tick += (s, a) => { noteEnd.Stop(); note = null; Paint(scene); };
 
             // Filled before it is shown, so that it opens complete.
             Put(now, Build(now));
@@ -192,8 +196,8 @@ namespace WindowHider
         }
 
         void OnUi(Action a) { win.Dispatcher.BeginInvoke(a); }
-        void Do(string what, string arg = "", bool on = false) { link.Ask(what, arg, on).ContinueWith(t => OnUi(() => { Refresh(); Capture(); })); }
-        void Say(string text) { link.Ask("say", text); }
+        void Do(string what, string arg = "", bool on = false) { link.Ask(what, arg, on).ContinueWith(t => OnUi(() => { if (t.Result != "") Say(t.Result); Refresh(); Capture(); })); }
+        void Say(string text) { note = text; noteEnd.Stop(); noteEnd.Start(); Paint(scene); }
         void OnTick(CheckBox c, Action<bool> f) { c.Checked += (s, a) => { if (!settling) f(true); }; c.Unchecked += (s, a) => { if (!settling) f(false); }; }
         void Put(CheckBox c, bool v) { settling = true; c.IsChecked = v; settling = false; }
 
@@ -314,17 +318,22 @@ namespace WindowHider
         void Refresh()
         {
             if (!win.IsVisible || Interlocked.Exchange(ref refreshing, 1) == 1) return;
-            link.Ask("state").ContinueWith(t => { var n = new Snapshot(t.Result); return new KeyValuePair<Snapshot, Scene>(n, Build(n)); }).ContinueWith(t =>
+            link.Ask("state").ContinueWith(t =>
+            {
+                if (t.Result == seenState) return new KeyValuePair<Snapshot, Scene>();      // most of the time nothing has changed
+                var n = new Snapshot(t.Result); var s = Build(n); seenState = t.Result;
+                return new KeyValuePair<Snapshot, Scene>(n, s);
+            }).ContinueWith(t =>
             {
                 refreshing = 0;
                 if (t.IsFaulted) { var ignored = t.Exception; return; }
-                Put(t.Result.Key, t.Result.Value);
+                if (t.Result.Key != null) Put(t.Result.Key, t.Result.Value);
             }, CancellationToken.None, TaskContinuationOptions.None, new DispatcherScheduler(win.Dispatcher));
         }
 
         void Put(Snapshot n, Scene s)
         {
-            now = n;
+            now = n; scene = s;
             Sync(left, s.Left); Sync(right, s.Right);
             var fresh = Find<CheckBox>("NewHidden"); if (armed != "new" && fresh.IsChecked != n.NewHidden) Put(fresh, n.NewHidden);
             Paint(s);
@@ -353,7 +362,8 @@ namespace WindowHider
                 : now.Live != LiveState.Closed && now.GameCapture ? "OBS 里有“游戏采集”来源，它会绕过保护。请改用“显示器采集”。"
                 : now.Live == LiveState.Live ? "OBS 正在直播，保护运作中。"
                 : now.Live == LiveState.Idle ? "OBS 已打开，还没开播。" : "截图、录屏、直播和屏幕共享都看不到藏起来的窗口。";
-            detail.Text += "\n左图是观众现在看到的画面。";
+            detail.Text = note ?? detail.Text + "\n左图是观众现在看到的画面。";
+            detail.Foreground = (Brush)win.FindResource(note != null ? "Text" : "Muted");
             Find<Button>("AdminButton").Visibility = s.NeedAdmin && !IsAdmin() ? Visibility.Visible : Visibility.Collapsed;
             Find<TextBlock>("EmptyLeft").Visibility = left.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             Find<TextBlock>("EmptyRight").Visibility = right.Count == 0 ? Visibility.Visible : Visibility.Collapsed;

@@ -31,7 +31,7 @@ namespace WindowHider
         Process window; StreamWriter toWindow;
         string armed, exposed = "";
         IntPtr armedWindow;
-        bool toldTray;
+        bool toldTray, toldCover;
 
         public Keeper(Engine e)
         {
@@ -42,10 +42,10 @@ namespace WindowHider
             disarm.Tick += (s, a) => Arm(null);
 
             engine.Exposed += title => OnUi(() => Alarm(title));
-            engine.SaveFailed += () => Say("设置没有存下来，请确认磁盘空间", true);
+            engine.SaveFailed += () => Say("设置没有存下来，请确认磁盘空间", true, 6);
             live = new LiveWatch(engine);
-            live.Started += seen => Say(live.GameCapture ? "开播了，但 OBS 用了“游戏采集”，它会绕过保护" : seen.Count == 0 ? "开播了。观众看不到任何程序" : "开播了。观众看得到：" + List(seen), live.GameCapture, 7);
-            live.Opened += a => Say("观众看得到刚打开的“" + Names.Of(a.Path) + "”" + (keyWindow == null ? "" : "。不想被看到就按 " + keyWindow), false, 5);
+            live.Started += seen => Say(live.GameCapture ? "开播了，但 OBS 用了“游戏采集”，它会绕过保护" : seen.Count == 0 ? "开播了。观众看不到任何程序" : "开播了。观众看得到：" + List(seen), live.GameCapture, seen.Count == 0 && !live.GameCapture ? 3 : 6);
+            live.Opened += a => Say("观众看得到“" + Names.Of(a.Path) + "”" + (keyWindow == null ? "" : "，按 " + keyWindow + " 藏起来"), false, 4);
             live.Changed += Poke;
 
             calm = Icon.ExtractAssociatedIcon(Program.ExePath);
@@ -117,21 +117,21 @@ namespace WindowHider
 
         void Poke() { Send("0", "refresh"); }
 
+        /// <summary>The answer to a command is what the window should say about it; nothing pops up while the window is there to say it.</summary>
         string Answer(string[] a)
         {
             string arg = a.Length > 2 ? a[2] : ""; bool on = a.Length > 3 && a[3] == "1";
             switch (a[1])
             {
                 case "state": return State();
-                case "hide-app": Tell(engine.HideApp(arg)); break;
+                case "hide-app": return Problem(engine.HideApp(arg));
                 case "show-app": engine.ShowApp(arg); break;
-                case "hide-window": Tell(engine.HideWindow(new IntPtr(long.Parse(arg)))); break;
+                case "hide-window": return Problem(engine.HideWindow(new IntPtr(long.Parse(arg))));
                 case "show-window": engine.ShowWindow(new IntPtr(long.Parse(arg))); break;
                 case "system": engine.SetSystem(arg, on); break;
                 case "new": engine.SetNewHidden(on); break;
-                case "cover": engine.SetCoverAll(on); SayCover(on); break;
-                case "say": Say(arg); break;
-                case "closed": if (!toldTray) { toldTray = true; Say("保护还在继续。要打开，点右下角的图标"); } break;
+                case "cover": engine.SetCoverAll(on); break;
+                case "closed": if (engine.FirstRun && !toldTray) { toldTray = true; Say("保护还在继续。要打开，点右下角的图标", false, 4); } break;
                 case "admin": OnUi(() => { engine.SaveSession(); if (Program.Elevate()) { tray.Visible = false; Environment.Exit(0); } }); break;
                 case "quit": OnUi(Quit); break;
             }
@@ -166,11 +166,16 @@ namespace WindowHider
         {
             if (!engine.CoverAll) { Cover(true); return; }
             if (armed == "cover") { Arm(null); Cover(false); }
-            else { Arm("cover"); Say("再按一次，观众就会看到你原本开着的程序"); }
+            else { Arm("cover"); Say("再按一次，解除全部遮住", false, 3); }
         }
 
         void Cover(bool on) { Task.Run(() => { engine.SetCoverAll(on); SayCover(on); Poke(); }); }
-        void SayCover(bool on) { Say(on ? "已经全部遮住" + (keyCover == null ? "" : "。按两次 " + keyCover + " 解除") : "已解除，原本藏着的仍然藏着"); }
+        void SayCover(bool on)
+        {
+            bool explain = on && !toldCover && keyCover != null;      // how to undo it is said once, not every time
+            if (on) toldCover = true;
+            Say(!on ? "已解除全部遮住" : explain ? "已全部遮住，按两次 " + keyCover + " 解除" : "已全部遮住", false, explain ? 3 : 1.5);
+        }
 
         void WindowKey(IntPtr h)
         {
@@ -184,7 +189,7 @@ namespace WindowHider
                 if (engine.CoverAll) { Say("现在是全部遮住。先解除，再放出单一窗口"); return; }
                 bool again = armedWindow == h && armed == "key";
                 armedWindow = h;
-                if (!again) { Arm("key"); Say("再按一次，观众就会看到“" + name + "”"); return; }
+                if (!again) { Arm("key"); Say("再按一次，放出“" + name + "”", false, 3); return; }
                 Arm(null);
             }
             Task.Run(() =>
@@ -194,12 +199,12 @@ namespace WindowHider
                 if (hidden)
                 {
                     if (single) engine.ShowApp(path); else engine.ShowWindow(h);
-                    Say(Native.AffinityOf(h) == 0 ? "观众看得到“" + name + "”了" : "没有放出去：“" + name + "”仍然藏着");
+                    if (Native.AffinityOf(h) == 0) Say("已放出“" + name + "”"); else Say("没有放出去，“" + name + "”仍然藏着", false, 3);
                 }
                 else
                 {
                     var r = single ? engine.HideApp(path) : engine.HideWindow(h);
-                    if (r == HideResult.Ok) Say("藏好了：“" + name + "”"); else Tell(r);
+                    if (r == HideResult.Ok) Say("已藏“" + name + "”"); else Say(Problem(r), true, 5);
                 }
                 Poke();
             });
@@ -207,8 +212,8 @@ namespace WindowHider
 
         // ---------- messages and alarms ----------
 
-        public void Say(string text, bool bad = false, double seconds = 2.6) { OnUi(() => osd.Say(text, bad, seconds)); }
-        void Tell(HideResult r) { if (r != HideResult.Ok && r != HideResult.Gone) Say(Wire.Explain(r), true); }
+        public void Say(string text, bool bad = false, double seconds = 1.5) { OnUi(() => osd.Say(text, bad, seconds)); }
+        static string Problem(HideResult r) { return r == HideResult.Ok || r == HideResult.Gone ? "" : Wire.Explain(r); }
 
         void Alarm(string title)
         {
@@ -308,7 +313,6 @@ namespace WindowHider
                 var seen = engine.Apps().Where(a => a.Windows.Any(w => !w.Hidden)).ToList();
                 if (known == null) { known = new HashSet<string>(seen.Select(a => a.Path)); Started(seen); return; }
                 foreach (var a in seen) if (known.Add(a.Path) && !a.Protected && !a.Windows.Any(w => w.Wanted)) Opened(a);
-                known.IntersectWith(seen.Select(a => a.Path));
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
@@ -381,13 +385,19 @@ namespace WindowHider
         }
     }
 
-    /// <summary>Short on-screen message that only the user sees. An alarm stays until it is solved.</summary>
+    /// <summary>
+    /// Small translucent message in the corner that only the user sees. It fades, never takes the focus and lets clicks through.
+    /// An alarm is shown in full for a moment, then stays as a short red label until it is solved.
+    /// </summary>
     internal sealed class Osd : Form
     {
         [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr h, uint key, byte alpha, uint flags);
-        readonly System.Windows.Forms.Timer t = new System.Windows.Forms.Timer();
+        const TextFormatFlags Flags = TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+        static readonly Color Calm = Color.FromArgb(0x14, 0x20, 0x1A), Alarm = Color.FromArgb(0xA8, 0x2A, 0x1C), Gold = Color.FromArgb(0xF0, 0xC0, 0x4F);
+        readonly System.Windows.Forms.Timer stay = new System.Windows.Forms.Timer(), fade = new System.Windows.Forms.Timer { Interval = 15 };
         readonly Font font; readonly float scale;
         string text = "", held;
+        int alpha, goal;
 
         public Osd()
         {
@@ -397,10 +407,16 @@ namespace WindowHider
             DoubleBuffered = true; ForeColor = Color.White;
             foreach (var name in new[] { "Noto Sans SC", "Microsoft YaHei UI", "Segoe UI" })
             {
-                font = new Font(name, 18 * scale, FontStyle.Bold, GraphicsUnit.Pixel);
+                font = new Font(name, 13 * scale, FontStyle.Regular, GraphicsUnit.Pixel);
                 if (font.Name == name) break;
             }
-            t.Tick += (s, e) => { t.Stop(); if (held != null) Put(held, true); else Hide(); };
+            stay.Tick += (s, e) => { stay.Stop(); if (held != null) Put("有窗口露出来了", true); else FadeTo(0); };
+            fade.Tick += (s, e) =>
+            {
+                alpha += Math.Max(-24, Math.Min(40, goal - alpha));
+                SetLayeredWindowAttributes(Handle, 0, (byte)alpha, 2);
+                if (alpha == goal) { fade.Stop(); if (goal == 0) Hide(); }
+            };
             CreateHandle();
         }
 
@@ -414,40 +430,45 @@ namespace WindowHider
         {
             base.OnHandleCreated(e);
             int round = 2;
-            SetLayeredWindowAttributes(Handle, 0, 255, 2);
+            SetLayeredWindowAttributes(Handle, 0, (byte)alpha, 2);
             Native.DwmSetWindowAttribute(Handle, 33, ref round, 4);
             if (!Program.Debug) Affinity.Set(Handle, true);
         }
 
+        int Px(double n) { return (int)Math.Round(n * scale); }
+
         protected override void OnPaint(PaintEventArgs e)
         {
-            int x = (int)(24 * scale), y = (int)(14 * scale);
-            TextRenderer.DrawText(e.Graphics, text, font, new Rectangle(x, y, ClientSize.Width - 2 * x, ClientSize.Height - 2 * y), ForeColor, Flags);
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var b = new SolidBrush(BackColor == Alarm ? Color.White : Gold)) e.Graphics.FillEllipse(b, Px(12), Px(8) + (font.Height - Px(6)) / 2, Px(6), Px(6));
+            TextRenderer.DrawText(e.Graphics, text, font, new Rectangle(Px(26), Px(8), ClientSize.Width - Px(38), ClientSize.Height - Px(16)), ForeColor, Flags);
         }
-        const TextFormatFlags Flags = TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
 
         public void Say(string s, bool bad, double seconds)
         {
             Put(s, bad);
-            t.Stop(); t.Interval = (int)(seconds * 1000); t.Start();
+            stay.Stop(); stay.Interval = (int)(seconds * 1000); stay.Start();
         }
 
         public void Hold(string s)
         {
             held = s;
-            if (s != null) { t.Stop(); Put(s, true); } else if (!t.Enabled) Hide();
+            if (s != null) Say(s, true, 6); else { stay.Stop(); FadeTo(0); }
         }
 
         void Put(string s, bool bad)
         {
             text = s;
-            BackColor = bad ? Color.FromArgb(0xA8, 0x2A, 0x1C) : Color.FromArgb(0x14, 0x20, 0x1A);
-            var n = TextRenderer.MeasureText(s, font, new Size((int)(720 * scale), 0), Flags);
-            int w = n.Width + (int)(48 * scale) + 2, h = n.Height + (int)(28 * scale);
+            BackColor = bad ? Alarm : Calm;
+            var n = TextRenderer.MeasureText(s, font, new Size(Px(340), 0), Flags);
+            int w = n.Width + Px(38) + 2, h = n.Height + Px(16);
             var a = Screen.PrimaryScreen.WorkingArea;
-            Bounds = new Rectangle(a.Left + (a.Width - w) / 2, a.Bottom - h - (int)(56 * scale), w, h);
+            Bounds = new Rectangle(a.Right - w - Px(14), a.Bottom - h - Px(14), w, h);
             Invalidate();
             if (!Visible) Show();
+            FadeTo(bad ? 235 : 200);
         }
+
+        void FadeTo(int x) { goal = x; if (alpha != goal) fade.Start(); }
     }
 }

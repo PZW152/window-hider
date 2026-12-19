@@ -37,14 +37,16 @@ namespace WindowHider
         [DllImport("gdi32.dll")] static extern int SetStretchBltMode(IntPtr d, int m);
         [DllImport("gdi32.dll")] static extern bool GdiFlush();
         [DllImport("gdi32.dll")] static extern bool StretchBlt(IntPtr d, int x, int y, int w, int h, IntPtr s, int sx, int sy, int sw, int sh, uint op);
+        [DllImport("msvcrt.dll", CallingConvention = CallingConvention.Cdecl)] static extern int memcmp(IntPtr a, IntPtr b, UIntPtr n);
         [StructLayout(LayoutKind.Sequential)] struct HEADER { public int Size, W, H; public short Planes, Bpp; public int Compression, ImageSize, Xppm, Yppm, Used, Important; }
 
         readonly int w, h; readonly IntPtr dc, bits;
         public readonly WriteableBitmap Image;
 
-        public ScreenView(int width, double ratio)
+        /// <summary>Takes the width it is shown at, and copies exactly as many pixels as that needs.</summary>
+        public ScreenView(double width)
         {
-            w = width; h = (int)Math.Round(width * ratio);
+            w = (int)Math.Round(width * GetSystemMetrics(0) / SystemParameters.PrimaryScreenWidth); h = w * GetSystemMetrics(1) / GetSystemMetrics(0);
             var head = new HEADER { Size = 40, W = w, H = -h, Planes = 1, Bpp = 32 };
             dc = CreateCompatibleDC(IntPtr.Zero);
             SelectObject(dc, CreateDIBSection(dc, ref head, 0, out bits, IntPtr.Zero, 0));
@@ -61,7 +63,10 @@ namespace WindowHider
         }
 
         /// <summary>Puts the last copy on the window; window thread only.</summary>
-        public void Show() { Image.WritePixels(new Int32Rect(0, 0, w, h), bits, w * h * 4, w * 4); }
+        public void Show()
+        {
+            if (memcmp(bits, Image.BackBuffer, new UIntPtr((uint)(w * h * 4))) != 0) Image.WritePixels(new Int32Rect(0, 0, w, h), bits, w * h * 4, w * 4);
+        }
     }
     /// <summary>The name people know a program by.</summary>
     internal static class Names

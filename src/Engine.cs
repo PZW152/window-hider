@@ -54,6 +54,7 @@ namespace WindowHider
         public event Action<string> Exposed;
         public event Action SaveFailed;
         public bool Recovered { get; private set; }
+        public bool FirstRun { get; private set; }
 
         static readonly string Self = Assembly.GetExecutingAssembly().Location;
         static readonly string WinDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows) + "\\";
@@ -216,7 +217,7 @@ namespace WindowHider
 
         void Enforce()
         {
-            var open = TopLevel().Where(h => Native.AffinityOf(h) == 0 && Native.IsWindowVisible(h) && Wanted(h)).ToList();
+            var open = TopLevel().Where(h => Native.IsWindowVisible(h) && Native.AffinityOf(h) == 0 && Wanted(h)).ToList();      // cheapest test first
             // A window that keeps refusing is tried again every two seconds instead of every pass.
             ApplyTo(open.Where(h => { int n; return !misses.TryGetValue(h, out n) || n % 5 == 0; }));
             var still = open.Where(h => Native.IsWindow(h) && Native.AffinityOf(h) == 0 && Wanted(h)).ToList();
@@ -438,7 +439,7 @@ namespace WindowHider
 
         void Load()
         {
-            if (!File.Exists(file)) { system.Add(Notify); return; }
+            if (!File.Exists(file)) { FirstRun = true; system.Add(Notify); return; }
             string[] lines = null;
             for (int i = 0; lines == null; i++)
                 try { lines = File.ReadAllLines(file, Encoding.UTF8); }

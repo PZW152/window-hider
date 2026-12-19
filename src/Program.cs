@@ -10,7 +10,7 @@ using System.Threading;
 
 [assembly: AssemblyTitle("窗口隐身")]
 [assembly: AssemblyProduct("窗口隐身")]
-[assembly: AssemblyVersion("2.1.0.0")]
+[assembly: AssemblyVersion("2.2.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 
 namespace WindowHider
@@ -88,6 +88,8 @@ namespace WindowHider
         {
             var link = new Link(); var first = link.Ask("state");     // asked before WPF loads, so that the answer is there in time
             var app = new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
+            // Drawn without the graphics card: a third less memory, and games keep all of the card.
+            System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
             var ui = new Ui(link, first);
             ui.Show();
             if (askQuit) ui.AskQuit();
