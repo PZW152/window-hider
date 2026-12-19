@@ -1,0 +1,216 @@
+﻿<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="窗口隐身" Width="980" Height="760" MinWidth="820" MinHeight="600"
+        WindowStartupLocation="CenterScreen" ShowInTaskbar="False" UseLayoutRounding="True" SnapsToDevicePixels="True"
+        FontFamily="Noto Sans SC, Microsoft YaHei UI, Segoe UI" FontSize="15"
+        Background="{DynamicResource Base}" Foreground="{DynamicResource Text}">
+  <Window.Resources>
+    <!-- The colours of the user's stream pages. Gold always means: the audience can see this. -->
+    <SolidColorBrush x:Key="Base" Color="#1F3029"/>
+    <SolidColorBrush x:Key="Lit" Color="#34523F"/>
+    <SolidColorBrush x:Key="LitHover" Color="#41644E"/>
+    <SolidColorBrush x:Key="Dark" Color="#14201A"/>
+    <SolidColorBrush x:Key="DarkHover" Color="#22332B"/>
+    <SolidColorBrush x:Key="Text" Color="#F3F6F1"/>
+    <SolidColorBrush x:Key="Muted" Color="#B7C7BD"/>
+    <SolidColorBrush x:Key="Gold" Color="#F0C04F"/>
+    <SolidColorBrush x:Key="Ink" Color="#14201A"/>
+    <SolidColorBrush x:Key="Alarm" Color="#FF9B88"/>
+
+    <Style TargetType="ScrollBar">
+      <Setter Property="Width" Value="8"/>
+      <Setter Property="MinWidth" Value="8"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ScrollBar">
+            <Track x:Name="PART_Track" IsDirectionReversed="True">
+              <Track.Thumb>
+                <Thumb>
+                  <Thumb.Template>
+                    <ControlTemplate TargetType="Thumb"><Border CornerRadius="3" Margin="1,0" Background="#5A7A67"/></ControlTemplate>
+                  </Thumb.Template>
+                </Thumb>
+              </Track.Thumb>
+            </Track>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="Focus"><Setter Property="Control.Template"><Setter.Value><ControlTemplate><Border BorderBrush="{StaticResource Text}" BorderThickness="2" CornerRadius="8" Margin="-2"/></ControlTemplate></Setter.Value></Setter></Style>
+
+    <!-- The one loud control: Tag="on" while everything is covered -->
+    <Style x:Key="Big" TargetType="Button">
+      <Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FontSize" Value="17"/>
+      <Setter Property="FontWeight" Value="Bold"/>
+      <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+      <Setter Property="Background" Value="{StaticResource Text}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="B" Background="{TemplateBinding Background}" CornerRadius="8" Padding="22,11">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="#D7E2DA"/></Trigger>
+              <Trigger Property="Tag" Value="armed"><Setter TargetName="B" Property="Background" Value="{StaticResource Gold}"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="Quiet" TargetType="Button">
+      <Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="B" Background="Transparent" CornerRadius="6" Padding="10,6">
+              <ContentPresenter/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="{StaticResource Lit}"/><Setter Property="Foreground" Value="{StaticResource Text}"/></Trigger>
+              <Trigger Property="Tag" Value="armed"><Setter TargetName="B" Property="Background" Value="{StaticResource Gold}"/><Setter Property="Foreground" Value="{StaticResource Ink}"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="Tick" TargetType="CheckBox">
+      <Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Foreground" Value="{StaticResource Text}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <DockPanel Background="Transparent">
+              <Border x:Name="Box" Width="20" Height="20" CornerRadius="5" BorderThickness="2" BorderBrush="{StaticResource Muted}" VerticalAlignment="Top" Margin="0,2,11,0">
+                <Path x:Name="Mark" Data="M3,8 L6.5,11.5 L13,4.5" Stroke="{StaticResource Ink}" StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Visibility="Hidden"/>
+              </Border>
+              <ContentPresenter VerticalAlignment="Center"/>
+            </DockPanel>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Box" Property="Background" Value="{StaticResource Text}"/>
+                <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource Text}"/>
+                <Setter TargetName="Mark" Property="Visibility" Value="Visible"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <!-- One program, one window of a program, or one part of Windows. The whole row is the button. -->
+    <DataTemplate x:Key="Row">
+      <Button Focusable="{Binding Enabled}" IsHitTestVisible="{Binding Enabled}" HorizontalContentAlignment="Stretch" FocusVisualStyle="{StaticResource Focus}" Cursor="Hand" Margin="0,0,0,2" AutomationProperties.Name="{Binding Spoken}">
+        <Button.Template>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="B" CornerRadius="8" Padding="12,8" Background="Transparent">
+              <DockPanel LastChildFill="True">
+                <TextBlock x:Name="Act" DockPanel.Dock="Right" Text="{Binding Action}" Foreground="{StaticResource Text}" FontSize="13" FontWeight="Bold" VerticalAlignment="Center" Margin="12,0,0,0" Visibility="Collapsed"/>
+                <Grid x:Name="Pic" Width="30" Height="30" Margin="0,0,13,0" Opacity="{Binding IconOpacity}">
+                  <Image Source="{Binding Icon}" RenderOptions.BitmapScalingMode="HighQuality"/>
+                  <TextBlock x:Name="Glyph" Text="{Binding Glyph}" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="21" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{StaticResource Text}"/>
+                </Grid>
+                <StackPanel VerticalAlignment="Center">
+                  <TextBlock x:Name="Main" Text="{Binding Name}" FontWeight="Bold" TextTrimming="CharacterEllipsis" Foreground="{StaticResource Text}"/>
+                  <TextBlock x:Name="Sub" Text="{Binding Note}" FontSize="13" TextTrimming="CharacterEllipsis" Foreground="{StaticResource Muted}"/>
+                </StackPanel>
+              </DockPanel>
+            </Border>
+            <ControlTemplate.Triggers>
+              <DataTrigger Binding="{Binding IsSub}" Value="True">
+                <Setter TargetName="Pic" Property="Height" Value="0"/>
+                <Setter TargetName="B" Property="Padding" Value="12,5"/>
+                <Setter TargetName="Main" Property="FontWeight" Value="Normal"/>
+                <Setter TargetName="Main" Property="FontSize" Value="14"/>
+                <Setter TargetName="Sub" Property="Visibility" Value="Collapsed"/>
+              </DataTrigger>
+              <DataTrigger Binding="{Binding Bad}" Value="True"><Setter TargetName="Sub" Property="Foreground" Value="{StaticResource Alarm}"/></DataTrigger>
+              <MultiDataTrigger>
+                <MultiDataTrigger.Conditions><Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource Self}}" Value="True"/><Condition Binding="{Binding Lit}" Value="True"/></MultiDataTrigger.Conditions>
+                <Setter TargetName="B" Property="Background" Value="{StaticResource LitHover}"/>
+              </MultiDataTrigger>
+              <MultiDataTrigger>
+                <MultiDataTrigger.Conditions><Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource Self}}" Value="True"/><Condition Binding="{Binding Lit}" Value="False"/></MultiDataTrigger.Conditions>
+                <Setter TargetName="B" Property="Background" Value="{StaticResource DarkHover}"/>
+              </MultiDataTrigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Act" Property="Visibility" Value="Visible"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Act" Property="Visibility" Value="Visible"/></Trigger>
+              <DataTrigger Binding="{Binding Armed}" Value="True">
+                <Setter TargetName="B" Property="Background" Value="{StaticResource Gold}"/>
+                <Setter TargetName="Main" Property="Foreground" Value="{StaticResource Ink}"/>
+                <Setter TargetName="Sub" Property="Foreground" Value="{StaticResource Ink}"/>
+                <Setter TargetName="Glyph" Property="Foreground" Value="{StaticResource Ink}"/>
+                <Setter TargetName="Act" Property="Foreground" Value="{StaticResource Ink}"/>
+                <Setter TargetName="Act" Property="Visibility" Value="Visible"/>
+              </DataTrigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Button.Template>
+      </Button>
+    </DataTemplate>
+  </Window.Resources>
+
+  <Grid Margin="28,10,28,18">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+
+    <DockPanel>
+      <Border DockPanel.Dock="Left" x:Name="Preview" Width="400" Height="250" CornerRadius="10" Background="{StaticResource Dark}" AutomationProperties.Name="观众现在看到的画面"/>
+      <DockPanel Margin="30,0,0,0" LastChildFill="False">
+        <TextBlock DockPanel.Dock="Top" x:Name="Headline" FontSize="30" FontWeight="Black" TextWrapping="Wrap" LineHeight="38"/>
+        <TextBlock DockPanel.Dock="Top" x:Name="Detail" Foreground="{StaticResource Muted}" TextWrapping="Wrap" LineHeight="23" Margin="0,6,0,0"/>
+        <Button DockPanel.Dock="Top" x:Name="AdminButton" Style="{StaticResource Quiet}" Content="提升权限再藏一次" HorizontalAlignment="Left" Margin="-10,4,0,0" Foreground="{StaticResource Gold}" FontWeight="Bold" Visibility="Collapsed"/>
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal">
+          <Button x:Name="CoverButton" Style="{StaticResource Big}" MinWidth="168" Content="全部遮住"/>
+          <TextBlock x:Name="Keys" Foreground="{StaticResource Muted}" FontSize="13" LineHeight="21" VerticalAlignment="Center" Margin="20,0,0,0"/>
+        </StackPanel>
+      </DockPanel>
+    </DockPanel>
+
+    <!-- The stage: lit on the left, dark on the right, and programs cross the line between them. -->
+    <Grid Grid.Row="1" Margin="0,24,0,14">
+      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+      <Border Background="{StaticResource Lit}" CornerRadius="14,0,0,14" Padding="12,16,8,10">
+        <DockPanel>
+          <DockPanel DockPanel.Dock="Top" Margin="12,0,10,10">
+            <TextBlock DockPanel.Dock="Right" Text="按一下就藏起来" FontSize="13" Foreground="{StaticResource Muted}" VerticalAlignment="Bottom" Margin="0,0,0,2"/>
+            <TextBlock Text="观众看得到" FontSize="20" FontWeight="Bold" Foreground="{StaticResource Gold}"/>
+          </DockPanel>
+          <Grid>
+            <TextBlock x:Name="EmptyLeft" Text="观众现在看不到任何程序。" Foreground="{StaticResource Muted}" Margin="12,8" TextWrapping="Wrap" Visibility="Collapsed"/>
+            <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False"><ItemsControl x:Name="Left" Focusable="False" ItemTemplate="{StaticResource Row}" Margin="0,0,4,0"/></ScrollViewer>
+          </Grid>
+        </DockPanel>
+      </Border>
+      <Border Grid.Column="1" Background="{StaticResource Dark}" CornerRadius="0,14,14,0" Padding="12,16,8,10">
+        <DockPanel>
+          <DockPanel DockPanel.Dock="Top" Margin="12,0,10,10">
+            <TextBlock DockPanel.Dock="Right" Text="按两下才会放出去" FontSize="13" Foreground="{StaticResource Muted}" VerticalAlignment="Bottom" Margin="0,0,0,2"/>
+            <TextBlock Text="只有你看得到" FontSize="20" FontWeight="Bold"/>
+          </DockPanel>
+          <Grid>
+            <TextBlock x:Name="EmptyRight" Text="点左边的程序，它就会移到这里，观众再也看不到。" Foreground="{StaticResource Muted}" Margin="12,8" TextWrapping="Wrap" Visibility="Collapsed"/>
+            <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False"><ItemsControl x:Name="Right" Focusable="False" ItemTemplate="{StaticResource Row}" Margin="0,0,4,0"/></ScrollViewer>
+          </Grid>
+        </DockPanel>
+      </Border>
+    </Grid>
+
+    <DockPanel Grid.Row="2" LastChildFill="False">
+      <CheckBox x:Name="NewHidden" Style="{StaticResource Tick}" Content="新打开的程序先藏起来" VerticalAlignment="Center" Margin="2,0,30,0"/>
+      <CheckBox x:Name="AutoStart" Style="{StaticResource Tick}" Content="开机自动启动" VerticalAlignment="Center"/>
+      <Button DockPanel.Dock="Right" x:Name="QuitButton" Style="{StaticResource Quiet}" Content="结束，全部放出去"/>
+    </DockPanel>
+  </Grid>
+</Window>
