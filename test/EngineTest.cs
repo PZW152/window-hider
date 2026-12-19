@@ -49,6 +49,7 @@ namespace WindowHider
 
             string dir = Path.GetDirectoryName(a[0]), set = Path.Combine(dir, "engine-test.txt"), flag = Path.Combine(dir, "dialog.flag");
             File.Delete(set); File.Delete(flag);
+            var before = new HashSet<IntPtr>(Surfaces(Engine.Notify).Where(h => Native.AffinityOf(h) != 0));     // an installed copy may have hidden these
             var en = new Engine(set);
             en.SetSystem(Engine.Notify, false);
             en.Start();
@@ -116,7 +117,9 @@ namespace WindowHider
             for (int i = 0; i < 3; i++) { en.SetSystem(Engine.Notify, false); en.SetSystem(Engine.Notify, true); }      // quick changes of mind
             en.SetSystem(Engine.Notify, false);
             ToastSeen(out seenHidden, out seenOpen);
-            Check("the next one after switching off: hidden in " + seenHidden + " samples, open in " + seenOpen, seenOpen > 0 && Wait(() => Surfaces(Engine.Notify).All(h => Native.AffinityOf(h) == 0)));
+            Func<List<IntPtr>> left = () => Surfaces(Engine.Notify).Where(h => Native.AffinityOf(h) != 0 && !before.Contains(h)).ToList();
+            bool back = Wait(() => left().Count == 0);
+            Check("the next one after switching off: hidden in " + seenHidden + " samples, open in " + seenOpen + ", still hidden: " + string.Join(", ", left().Select(h => h.ToString("X") + " " + Native.ClassOf(h)).ToArray()) + " (" + before.Count + " were hidden before the test)", seenOpen > 0 && back);
             Process visible = Start(a[0], flag);
             Wait(() => Is(450, Color.Yellow));
             var clock = Stopwatch.StartNew(); en.SetCoverAll(true); long took = clock.ElapsedMilliseconds;
