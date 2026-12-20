@@ -35,6 +35,8 @@ namespace WindowHider
                     var sd = new System.Security.AccessControl.RawSecurityDescriptor("D:(A;;0x101001;;;WD)"); var bin = new byte[sd.BinaryLength]; sd.GetBinaryForm(bin, 0);
                     SetKernelObjectSecurity(new IntPtr(-1), 4, bin);
                 }
+                // A window that is never shown, as every larger program has. It must never be touched.
+                var helper = new NativeWindow(); helper.CreateHandle(new CreateParams { Caption = "EngineTest Helper", Style = 0xCF0000, Width = 400, Height = 300 });
                 var f = Make("EngineTest A", Color.Magenta, 60, null);
                 f.Shown += (s, e) =>
                 {
@@ -44,6 +46,7 @@ namespace WindowHider
                     go.Start();
                 };
                 Application.Run(f);
+                GC.KeepAlive(helper);
                 return 0;
             }
 
@@ -69,6 +72,7 @@ namespace WindowHider
             // whole program, then split back to one window
             Check("hide program: result", en.HideApp(a[0]) == HideResult.Ok);
             Check("all three invisible", Wait(() => !Is(150, Color.Magenta) && !Is(450, Color.Yellow) && !Is(750, Color.Cyan)));
+            Check("its never-shown window is not touched", Find("EngineTest Helper") != IntPtr.Zero && Native.AffinityOf(Find("EngineTest Helper")) == 0);
             Check("rule saved", File.ReadAllText(set).Contains(a[0]));
             en.ShowWindow(wb);
             Thread.Sleep(900);      // two sweeps must not hide it again
@@ -80,14 +84,16 @@ namespace WindowHider
             // remembered program: does a fresh start ever flash on the capture?
             en.HideApp(a[0]);
             Check("screen clear before counting", Wait(() => !Is(150, Color.Magenta)));
-            int flashes = 0, starts = 40;
+            int flashes = 0, touched = 0, starts = 40;
             for (int i = 0; i < starts; i++)
             {
                 var q = Start(a[0], flag);
                 int n = Watch(() => Find("EngineTest B") != IntPtr.Zero && Native.IsWindowVisible(Find("EngineTest B")), 250, Color.Magenta, 150);
                 if (n > 0) { flashes++; Console.WriteLine("  start " + i + ": magenta in " + n + " samples"); }
+                if (Native.AffinityOf(Find("EngineTest Helper")) != 0) touched++;
                 q.Kill(); q.WaitForExit();
             }
+            Check("never-shown windows of fresh starts touched: " + touched, touched == 0);
             Check("new windows of a remembered program: " + flashes + " of " + starts + " starts flashed", flashes == 0);
 
             // console programs: the window exists before the program has loaded anything, and must not be crashed

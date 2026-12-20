@@ -29,7 +29,11 @@ namespace WindowHider
         public List<WinInfo> Windows = new List<WinInfo>();
     }
 
-    /// <summary>Remembers what must be hidden and keeps it hidden, including windows that open later.</summary>
+    /// <summary>
+    /// Remembers what must be hidden and keeps it hidden, including windows that open later.
+    /// Only windows that are on screen are ever touched. Programs own many that never are, and touching those breaks things:
+    /// Chromium draws its pages through one, and they stay grey for good; others turn up on the desktop as blank white boxes.
+    /// </summary>
     internal sealed class Engine
     {
         public const string Notify = "notify", Ime = "ime", Taskbar = "taskbar";
@@ -67,9 +71,6 @@ namespace WindowHider
             { "ShellExperienceHost.exe", Notify }, { "TextInputHost.exe", Ime }, { "ChsIME.exe", Ime }, { "ChtIME.exe", Ime },
             { "SearchHost.exe", Taskbar }, { "StartMenuExperienceHost.exe", Taskbar }, { "ShellHost.exe", Taskbar }, { "LockApp.exe", "" } };
 
-        // Blank helper windows of the Windows shell. They show nothing, and some builds draw them by mistake, so they are left alone.
-        static readonly HashSet<string> Background = new HashSet<string> { "CrossDeviceResumeWindowClass", "ShellHost_BroadcastMessageListener", "WorkerW" };
-
         public Engine(string settingsFile)
         {
             file = settingsFile;
@@ -89,7 +90,7 @@ namespace WindowHider
             var hooks = new Thread(() =>
             {
                 hookProc = OnEvent;
-                foreach (uint ev in new uint[] { 0x8000, 0x8002, 0x8018 })   // create, show, uncloak
+                foreach (uint ev in new uint[] { 0x8002, 0x8018 })   // show, uncloak
                     Native.SetWinEventHook(ev, ev, IntPtr.Zero, hookProc, 0, 0, 2);
                 System.Windows.Forms.Application.Run();
             });
@@ -106,7 +107,7 @@ namespace WindowHider
         {
             if (!active || obj != 0 || child != 0 || h == IntPtr.Zero) return;
             if (Native.GetAncestor(h, 2) != h) return;              // top-level only
-            if (!Wanted(h)) return;
+            if (!Native.IsWindowVisible(h) || !Wanted(h)) return;
             ThreadPool.UnsafeQueueUserWorkItem(_ => Apply(h), null);
         }
 
@@ -115,7 +116,6 @@ namespace WindowHider
             if (stopped) return false;
             string cls = Native.ClassOf(h);
             if (cls == "IME" || cls == "MSCTFIME UI" || cls == "PseudoConsoleWindow") return false;     // never drawn
-            if (Background.Contains(cls)) return false;
             string path = KeyOf(h, cls);
             if (path == null || Same(path, Self) || Guard.IsProtected(path)) return false;
             string part;
@@ -157,17 +157,15 @@ namespace WindowHider
 
         HideResult ApplyNow(IntPtr h)
         {
-            if (!Wanted(h)) return HideResult.Gone;
+            if (!Native.IsWindowVisible(h) || !Wanted(h)) return HideResult.Gone;
             if (ours.TryAdd(h, true)) changed = true;
             var r = Affinity.Set(h, true);
             HideResult old;
             if (r != HideResult.Gone && !Wanted(h)) { ours[h] = true; ReleaseOne(h); return HideResult.Gone; }     // the user changed their mind meanwhile
             if (r == HideResult.Gone) { Forget(h); return r; }
             string key = KeyOf(h, Native.ClassOf(h));
-            if (key != null && Native.IsWindowVisible(h))
-            {
-                if (r != HideResult.Ok) problems[key] = r; else problems.TryRemove(key, out old);
-            }
+            if (key == null) return r;
+            if (r != HideResult.Ok) problems[key] = r; else problems.TryRemove(key, out old);
             return r;
         }
 
@@ -237,8 +235,7 @@ namespace WindowHider
         void ApplyAll()
         {
             Update();
-            bool broad = coverAll || newHidden;
-            var all = TopLevel().Where(h => Native.AffinityOf(h) == 0 && (!broad || Native.IsWindowVisible(h) || ByRule(h)) && Wanted(h)).ToLookup(Urgency);
+            var all = TopLevel().Where(h => Native.IsWindowVisible(h) && Native.AffinityOf(h) == 0 && Wanted(h)).ToLookup(Urgency);
             ApplyTo(all[0]); ApplyTo(all[1]);
             // Frozen background programs answer only when they wake up; nobody should wait for them.
             var rest = all[2].ToList();
@@ -252,7 +249,6 @@ namespace WindowHider
             int cloak;
             return Native.IsWindowVisible(h) && (Native.DwmGetWindowAttribute(h, 14, out cloak, 4) != 0 || cloak == 0) ? 1 : 2;
         }
-        bool ByRule(IntPtr h) { string p = KeyOf(h, Native.ClassOf(h)); lock (gate) return p != null && rules.Contains(p); }
 
         void ApplyTo(IEnumerable<IntPtr> windows)
         {
@@ -485,7 +481,7 @@ namespace WindowHider
             {
                 if (stopped) return;
                 changed = false;
-                var l = pins.Keys.Select(h => "pin=" + h.ToInt64() + "," + Native.PidOf(h)).Concat(ours.Keys.Select(h => "our=" + h.ToInt64() + "," + Native.PidOf(h))).OrderBy(s => s).ToList();
+                var l = pins.Keys.Select(h => "pin=" + h.ToInt64() + "," + Native.PidOf(h)).Concat(ours.Keys.Select(h => "hid=" + h.ToInt64() + "," + Native.PidOf(h))).OrderBy(s => s).ToList();
                 if (coverAll) l.Add("cover=all");
                 string t = string.Join("\r\n", l.ToArray());
                 if (t != sessionText) { if (Write(sessionFile, t)) sessionText = t; else changed = true; }
@@ -505,6 +501,7 @@ namespace WindowHider
                     if (p.Length != 3 || !long.TryParse(p[1], out h) || !uint.TryParse(p[2], out pid)) continue;
                     var w = new IntPtr(h);
                     if (pid == 0 || Native.PidOf(w) != pid) continue;       // the number belongs to another window by now
+                    if (p[0] == "our" && !Native.IsWindowVisible(w)) continue;      // before 2.3 this list held windows that must not be touched
                     ours[w] = true; Recovered = true;
                     if (p[0] == "pin") pins[w] = true;
                 }
