@@ -387,7 +387,7 @@ namespace WindowHider
 
     /// <summary>
     /// Small translucent message in the corner that only the user sees. It fades, never takes the focus and lets clicks through.
-    /// An alarm is shown in full for a moment, then stays as a short red label until it is solved.
+    /// An alarm is shown for a few seconds and then fades away on its own; the tray icon stays marked until it is solved.
     /// </summary>
     internal sealed class Osd : Form
     {
@@ -396,7 +396,7 @@ namespace WindowHider
         static readonly Color Calm = Color.FromArgb(0x14, 0x20, 0x1A), Alarm = Color.FromArgb(0xA8, 0x2A, 0x1C), Gold = Color.FromArgb(0xF0, 0xC0, 0x4F);
         readonly System.Windows.Forms.Timer stay = new System.Windows.Forms.Timer(), fade = new System.Windows.Forms.Timer { Interval = 15 };
         readonly Font font; readonly float scale;
-        string text = "", held;
+        string text = "";
         int alpha, goal;
 
         public Osd()
@@ -410,10 +410,10 @@ namespace WindowHider
                 font = new Font(name, 13 * scale, FontStyle.Regular, GraphicsUnit.Pixel);
                 if (font.Name == name) break;
             }
-            stay.Tick += (s, e) => { stay.Stop(); if (held != null) Put("有窗口露出来了", true); else FadeTo(0); };
+            stay.Tick += (s, e) => { stay.Stop(); FadeTo(0); };
             fade.Tick += (s, e) =>
             {
-                alpha += Math.Max(-24, Math.Min(40, goal - alpha));
+                alpha += Math.Max(-4, Math.Min(40, goal - alpha));
                 SetLayeredWindowAttributes(Handle, 0, (byte)alpha, 2);
                 if (alpha == goal) { fade.Stop(); if (goal == 0) Hide(); }
             };
@@ -452,7 +452,6 @@ namespace WindowHider
 
         public void Hold(string s)
         {
-            held = s;
             if (s != null) Say(s, true, 6); else { stay.Stop(); FadeTo(0); }
         }
 

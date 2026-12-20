@@ -10,7 +10,7 @@ using System.Threading;
 
 [assembly: AssemblyTitle("窗口隐身")]
 [assembly: AssemblyProduct("窗口隐身")]
-[assembly: AssemblyVersion("2.3.0.0")]
+[assembly: AssemblyVersion("2.3.1.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 
 namespace WindowHider
