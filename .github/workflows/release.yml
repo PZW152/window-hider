@@ -1,0 +1,44 @@
+name: Build and publish
+
+# Builds the single exe on GitHub's own Windows machines and attaches it to the release,
+# so the published file is produced in the cloud and never passes through a local antivirus.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to publish (e.g. v2.3.0)
+        required: true
+        default: v2.3.0
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the single exe
+        shell: powershell
+        run: .\build.ps1 -Out WindowHider.exe
+
+      - name: Show SHA256
+        shell: pwsh
+        run: Get-FileHash WindowHider.exe -Algorithm SHA256 | Format-List
+
+      - name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = if ($env:GITHUB_REF -like 'refs/tags/*') { $env:GITHUB_REF_NAME } else { '${{ github.event.inputs.tag }}' }
+          $notes = "**下载下面的 ``WindowHider.exe``，双击就能用，不用安装。**`n`n此文件由 GitHub 在云端用 Windows 自带的编译器构建。`n`n修复：先开本工具再开 Chrome、Claude 等程序时窗口变灰，以及全部放出去后桌面残留空白窗口。`n`n说明：本工具需进入目标程序调用 Windows 的排除截取接口，这与某些恶意手法相似，杀毒软件可能按行为误报。源码公开可审。"
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag WindowHider.exe --clobber
+          } else {
+            gh release create $tag WindowHider.exe --title "窗口隐身 $tag" --notes $notes
+          }
