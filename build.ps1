@@ -32,7 +32,7 @@ if (-not (Test-Path $ico)) {
     $bw.Dispose()
 }
 
-$tmp = Join-Path (Split-Path -Parent $Out) "WindowHider-build-$PID.exe"
+$tmp = Join-Path (Split-Path -Parent ([IO.Path]::GetFullPath($Out))) "WindowHider-build-$PID.exe"
 $fw = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319'
 & "$fw\csc.exe" /nologo /codepage:65001 /optimize /target:winexe /platform:x64 /out:$tmp `
     /win32icon:$ico "/win32manifest:$src\app.manifest" "/resource:$src\Ui.xaml,Ui.xaml" `
